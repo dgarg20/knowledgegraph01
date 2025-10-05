@@ -1,0 +1,149 @@
+version: '3.9'
+
+services:
+
+  # Redis - Job Queue
+  redis:
+    image: redis:7.2-alpine
+    container_name: kg-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - kg-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Neo4j - Knowledge Graph
+  neo4j:
+    image: neo4j:5.25
+    container_name: kg-neo4j
+    restart: unless-stopped
+    ports:
+      - "7474:7474"   # Browser (HTTP)
+      - "7687:7687"   # Bolt
+    environment:
+      - NEO4J_AUTH=neo4j/test12345
+
+      # Use subdirectories under a single mount
+      - NEO4J_dbms_directories_data=/var/lib/neo4j/all/data
+      - NEO4J_dbms_directories_logs=/var/lib/neo4j/all/logs
+      - NEO4J_dbms_directories_plugins=/var/lib/neo4j/all/plugins
+      - NEO4J_dbms_directories_import=/var/lib/neo4j/all/import
+
+      # Memory configuration for local dev
+      - NEO4J_dbms_memory_heap_initial__size=512m
+      - NEO4J_dbms_memory_heap_max__size=1G
+      - NEO4J_dbms_memory_pagecache_size=512m
+
+      # Auto-install plugins
+      - NEO4JLABS_PLUGINS=["apoc","graph-data-science"]
+
+      # APOC configuration
+      - NEO4J_apoc_export_file_enabled=true
+      - NEO4J_apoc_import_file_enabled=true
+      - NEO4J_apoc_import_file_use__neo4j__config=true
+      - NEO4J_dbms_security_procedures_unrestricted=apoc.*,gds.*
+
+    volumes:
+      - neo4j_data:/var/lib/neo4j/all
+    networks:
+      - kg-network
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "test12345", "RETURN 1"]
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # MinIO - Object Storage
+  minio:
+    image: minio/minio:latest
+    container_name: kg-minio
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=minio
+      - MINIO_ROOT_PASSWORD=minio123
+    ports:
+      - "9000:9000"   # API
+      - "9001:9001"   # Console
+    volumes:
+      - minio_data:/data
+    networks:
+      - kg-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  # Qdrant - Vector Database
+  qdrant:
+    image: qdrant/qdrant:v1.8.4
+    container_name: kg-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"   # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - kg-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Prometheus - Metrics Collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: kg-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    networks:
+      - kg-network
+    restart: unless-stopped
+
+  # Grafana - Metrics Visualization
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: kg-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards
+    networks:
+      - kg-network
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+  neo4j_data:
+  minio_data:
+  qdrant_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  kg-network:
+    driver: bridge
